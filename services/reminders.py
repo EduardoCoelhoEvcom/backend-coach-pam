@@ -52,7 +52,7 @@ def msg_checkin_later(name: str) -> str:
 
 
 def msg_plan_end(days: int) -> str:
-    return f"Faltam {days} dias pro fim do seu plano 🏋️‍♀️ Bora continuar evoluindo juntas?"
+    return f"Faltam {days} dias pro fim do seu plano 🏋️‍♀️ Bora continuar evoluindo juntos?"
 
 
 # ---------- Regras ----------

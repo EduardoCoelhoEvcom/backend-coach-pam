@@ -102,7 +102,7 @@ def test_lembretes_de_pagamento_e_fim_do_plano(session, athlete_user, sent):
         reminders.run_morning(session, d)
         return [p["body"] for _, p in sent]
 
-    assert manha(date(2026, 12, 6)) == ["Faltam 26 dias pro fim do seu plano 🏋️‍♀️ Bora continuar evoluindo juntas?"]
+    assert manha(date(2026, 12, 6)) == ["Faltam 26 dias pro fim do seu plano 🏋️‍♀️ Bora continuar evoluindo juntos?"]
     assert manha(date(2026, 12, 7)) == ["Oi, Júlia! 💛 Seu plano vence dia 10/12. Dá pra pagar no Pix rapidinho pelo app 😉"]
     assert manha(date(2026, 12, 8)) == []  # já avisou desse vencimento
     assert manha(date(2026, 12, 10)) == ["Hoje é o dia do nosso combinado 💸 O Pix tá lá na aba Eu!"]
@@ -131,7 +131,7 @@ def test_fim_do_plano_30_dias(session, athlete_user, sent):
     reminders.run_morning(session, date(2027, 3, 11))  # 31 dias antes: ainda não
     assert sent == []
     reminders.run_morning(session, date(2027, 3, 12))
-    assert [p["body"] for _, p in sent] == ["Faltam 30 dias pro fim do seu plano 🏋️‍♀️ Bora continuar evoluindo juntas?"]
+    assert [p["body"] for _, p in sent] == ["Faltam 30 dias pro fim do seu plano 🏋️‍♀️ Bora continuar evoluindo juntos?"]
     reminders.run_morning(session, date(2027, 3, 13))
     assert len(sent) == 1
 
