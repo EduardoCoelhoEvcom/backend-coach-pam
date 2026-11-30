@@ -17,6 +17,7 @@ from sqlmodel import Session, SQLModel, select
 
 from db import get_session
 from models import (
+    AthletePlan,
     AthleteExerciseRMHistory,
     CoachNote,
     Exercise,
@@ -28,6 +29,7 @@ from models import (
 )
 from security import require_role
 from services.clock import br_date_of, today_br
+from services.reminders import plan_end
 
 router = APIRouter(tags=["coach-overview"])
 
@@ -79,6 +81,8 @@ class AthleteOverview(SQLModel):
     # Dias da semana atual (segunda a domingo) com série marcada.
     week_trained: List[bool] = [False] * 7
     checkin: Optional[CheckinSummary] = None
+    # Fim do plano contratado (início + meses). None no avulso / sem duração.
+    plan_end: Optional[date] = None
 
 
 class CoachInfo(SQLModel):
@@ -162,6 +166,7 @@ def coach_overview(
         select(User).where(User.role == "athlete", User.coach_id == coach.id).order_by(User.name)
     ).all()
     ids = [a.id for a in athletes] or [-1]
+    plans = {p.athlete_id: p for p in session.exec(select(AthletePlan).where(AthletePlan.athlete_id.in_(ids))).all()}
 
     sheets_by: Dict[int, List[TrainingSheet]] = {}
     for s in session.exec(select(TrainingSheet).where(TrainingSheet.athlete_id.in_(ids))).all():
@@ -260,6 +265,7 @@ def coach_overview(
             missed_sets_week=missed_by.get(a.id, 0),
             week_trained=[i in trained_days.get(a.id, set()) for i in range(7)],
             checkin=csum,
+            plan_end=plan_end(plans.get(a.id)),
         ))
 
     answered = list(checkins.values())

@@ -13,6 +13,7 @@ from .coaching import (
     MobilityLibraryItem,
     TrainingGoal,
 )
+from .engagement import CheckinPostpone, ExerciseEffort, NotificationLog, PushSubscription
 from .exercise import Exercise, ExerciseCategory, ExerciseType
 from .feedback import AthletePlan, VideoCorrection, VideoSubmission, WeeklyCheckin
 from .payment import CoachPaymentSettings, Payment
@@ -47,4 +48,8 @@ __all__ = [
     "CoachNote",
     "CoachPaymentSettings",
     "Payment",
+    "PushSubscription",
+    "NotificationLog",
+    "CheckinPostpone",
+    "ExerciseEffort",
 ]

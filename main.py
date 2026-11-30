@@ -51,6 +51,7 @@ from routers import (
     exercises as exercises_router,
     feedback as feedback_router,
     payments as payments_router,
+    engagement as engagement_router,
 )
 from services.seeding import run_initial_seed
 
@@ -111,6 +112,7 @@ app.include_router(feedback_router.router)
 app.include_router(coaching_router.router)
 app.include_router(coach_overview_router.router)
 app.include_router(payments_router.router)
+app.include_router(engagement_router.router)
 
 
 @app.get("/health", tags=["health"])

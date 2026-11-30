@@ -380,6 +380,23 @@ def athlete_video_upload_url(
     )
 
 
+MAX_VIDEOS_PER_EXERCISE = 3
+
+
+def _push_video(session: Session, v: VideoSubmission) -> None:
+    """Aviso no celular do atleta: correção nova ou "tudo certo"."""
+    try:
+        from services.push import notify_user
+        from services.reminders import msg_all_good, msg_correction
+
+        body = msg_all_good(v.exercise_name) if v.all_good else msg_correction(v.exercise_name)
+        notify_user(session, v.athlete_id, body, "/athlete-corrections", "video", f"{v.id}:{v.corrected_at.isoformat() if v.corrected_at else ''}")
+    except Exception:  # noqa: BLE001 — aviso nunca impede a correção
+        import logging
+
+        logging.getLogger(__name__).exception("[push] aviso de vídeo falhou")
+
+
 @router.post("/athlete/videos", response_model=VideoOut)
 def athlete_send_video(
     payload: VideoIn,
@@ -398,6 +415,22 @@ def athlete_send_video(
         raise HTTPException(status_code=422, detail="O começo do trecho não pode ser negativo.")
     if start is not None and end is not None and end - start < 0.5:
         raise HTTPException(status_code=422, detail="O trecho precisa ter pelo menos meio segundo.")
+    # Até 3 vídeos por exercício em cada treino.
+    if payload.training_sheet_id and payload.week_number and payload.day:
+        same = session.exec(
+            select(VideoSubmission.exercise_name).where(
+                VideoSubmission.athlete_id == athlete.id,
+                VideoSubmission.training_sheet_id == payload.training_sheet_id,
+                VideoSubmission.week_number == payload.week_number,
+                VideoSubmission.day == payload.day,
+            )
+        ).all()
+        name = payload.exercise_name.strip().lower()
+        if sum(1 for n in same if (n or "").strip().lower() == name) >= MAX_VIDEOS_PER_EXERCISE:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Você já mandou {MAX_VIDEOS_PER_EXERCISE} vídeos desse exercício neste treino.",
+            )
     v = VideoSubmission(
         athlete_id=athlete.id,
         coach_id=athlete.coach_id,
@@ -649,6 +682,7 @@ def coach_send_corrections(
     session.add(v)
     session.commit()
     session.refresh(v)
+    _push_video(session, v)
     return _video_out(session, v, athlete.name)
 
 
@@ -677,6 +711,7 @@ def coach_video_all_good(
     session.add(v)
     session.commit()
     session.refresh(v)
+    _push_video(session, v)
     return _video_out(session, v, athlete.name)
 
 
