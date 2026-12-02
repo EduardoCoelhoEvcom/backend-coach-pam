@@ -217,7 +217,8 @@ def _clean_text(v, limit: int) -> str:
 def normalize_technical(raw) -> list:
     """Bloco "Técnicos" do dia: itens sem carga, sem % e sem séries.
 
-    Cada item: {name, prescription, instructions, video_url}.
+    Cada item: {name, prescription, instructions, video_url} e, no Aquecimento,
+    block="aquecimento" (sem block = bloco Técnicos, como sempre foi).
     Itens sem nome são descartados; link de vídeo só se começar com http(s).
     """
     out = []
@@ -230,10 +231,13 @@ def normalize_technical(raw) -> list:
         video = _clean_text(item.get("video_url"), 500)
         if not re.match(r"^https?://", video, re.IGNORECASE):
             video = ""
-        out.append({
+        clean = {
             "name": name,
             "prescription": _clean_text(item.get("prescription"), 120) or None,
             "instructions": _clean_text(item.get("instructions"), 2000) or None,
             "video_url": video or None,
-        })
+        }
+        if item.get("block") == "aquecimento":
+            clean["block"] = "aquecimento"
+        out.append(clean)
     return out

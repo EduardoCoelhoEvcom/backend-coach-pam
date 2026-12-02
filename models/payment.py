@@ -25,6 +25,8 @@ class CoachPaymentSettings(SQLModel, table=True):
     pix_city: Optional[str] = None
     # Link de cartão por plano: {"experience-3": "https://www.asaas.com/c/...", ...}
     card_links: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    # Chave secreta dos links do Google Planilhas (=IMPORTDATA). Trocar = links antigos param.
+    sheet_token: Optional[str] = Field(default=None, index=True)
     updated_at: datetime = Field(default_factory=_utc_now)
 
 

@@ -593,15 +593,93 @@ def coach_add_library_item(
             status_code=422,
             detail="Escolha a articulação." if kind == "mobilidade" else "Escolha o movimento (Snatch, Clean ou Jerk).",
         )
-    slugs = {mobility_slug(None, name, kind), mobility_slug(coach.id, name, kind)}
-    if session.exec(select(MobilityLibraryItem).where(MobilityLibraryItem.slug.in_(slugs))).first():
+    if _library_name_taken(session, coach, kind, name):
         raise HTTPException(status_code=409, detail="Já existe um exercício com esse nome na biblioteca.")
-    item = MobilityLibraryItem(
-        coach_id=coach.id, name=name, joint=payload.joint, kind=kind,
-        video_url=_clean_url(payload.video_url), default_dose=_clean(payload.default_dose),
-        slug=mobility_slug(coach.id, name, kind),
-    )
+    slug = mobility_slug(coach.id, name, kind)
+    # Um item apagado antes com o mesmo nome volta a valer (o slug é único).
+    item = session.exec(select(MobilityLibraryItem).where(MobilityLibraryItem.slug == slug)).first()
+    if item is None:
+        item = MobilityLibraryItem(coach_id=coach.id, name=name, joint=payload.joint, kind=kind, slug=slug)
+    item.name, item.joint, item.kind, item.is_active = name, payload.joint, kind, True
+    item.video_url = _clean_url(payload.video_url)
+    item.default_dose = _clean(payload.default_dose)
     session.add(item)
     session.commit()
     session.refresh(item)
     return _lib_out(item)
+
+
+def _library_name_taken(session: Session, coach: User, kind: str, name: str, exclude_id: Optional[int] = None) -> bool:
+    """Já tem item ATIVO com esse nome (sem diferenciar maiúsculas) na biblioteca da coach?"""
+    rows = session.exec(
+        select(MobilityLibraryItem).where(
+            MobilityLibraryItem.is_active == True,  # noqa: E712
+            MobilityLibraryItem.kind == kind,
+            (MobilityLibraryItem.coach_id == None) | (MobilityLibraryItem.coach_id == coach.id),  # noqa: E711
+        )
+    ).all()
+    norm = " ".join(name.lower().split())
+    return any(" ".join(r.name.lower().split()) == norm and r.id != exclude_id for r in rows)
+
+
+def _library_item(session: Session, coach: User, item_id: int) -> MobilityLibraryItem:
+    item = session.get(MobilityLibraryItem, item_id)
+    # Itens da carga inicial (coach_id vazio) também podem ser editados/apagados pela coach.
+    if not item or not item.is_active or (item.coach_id is not None and item.coach_id != coach.id):
+        raise HTTPException(status_code=404, detail="Exercício não encontrado na biblioteca.")
+    return item
+
+
+class LibraryItemUpdate(SQLModel):
+    name: Optional[str] = None
+    joint: Optional[str] = None
+    video_url: Optional[str] = None
+    default_dose: Optional[str] = None
+
+
+@router.patch("/coach/mobility-library/{item_id}", response_model=LibraryItemOut)
+def coach_update_library_item(
+    item_id: int,
+    payload: LibraryItemUpdate,
+    session: Session = Depends(get_session),
+    coach: User = Depends(require_role("coach")),
+):
+    """Corrige um item da biblioteca. Planilhas que já usam o item não mudam
+    (o treino guarda uma cópia do nome, vídeo e dose)."""
+    item = _library_item(session, coach, item_id)
+    sent = payload.model_fields_set
+    kind = item.kind or "mobilidade"
+    if "name" in sent:
+        name = _clean(payload.name)
+        if not name:
+            raise HTTPException(status_code=422, detail="Dê um nome pro exercício.")
+        if _library_name_taken(session, coach, kind, name, exclude_id=item.id):
+            raise HTTPException(status_code=409, detail="Já existe um exercício com esse nome na biblioteca.")
+        item.name = name
+    if "joint" in sent:
+        if payload.joint not in LIBRARY_KINDS[kind]:
+            raise HTTPException(status_code=422, detail="Categoria inválida.")
+        item.joint = payload.joint
+    if "video_url" in sent:
+        item.video_url = _clean_url(payload.video_url)
+    if "default_dose" in sent:
+        item.default_dose = _clean(payload.default_dose)
+    session.add(item)
+    session.commit()
+    session.refresh(item)
+    return _lib_out(item)
+
+
+@router.delete("/coach/mobility-library/{item_id}")
+def coach_delete_library_item(
+    item_id: int,
+    session: Session = Depends(get_session),
+    coach: User = Depends(require_role("coach")),
+):
+    """Tira o item da biblioteca (fica guardado, mas some da lista).
+    Itens da carga inicial não voltam sozinhos no próximo deploy."""
+    item = _library_item(session, coach, item_id)
+    item.is_active = False
+    session.add(item)
+    session.commit()
+    return {"ok": True}
