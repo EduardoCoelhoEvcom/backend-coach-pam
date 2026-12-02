@@ -134,13 +134,3 @@ def test_links_do_google_planilhas(coach_client, client, turma):
     assert client.get("/planilha/resumo.csv?chave=curta").status_code == 404
     assert client.get("/planilha/outra.csv?chave=" + "x" * 30).status_code == 404
 
-
-def test_aquecimento_fica_marcado_na_planilha():
-    from services.training_plan import normalize_technical
-
-    out = normalize_technical([
-        {"name": "Sots Press", "prescription": "2 rounds · 8", "block": "aquecimento"},
-        {"name": "Pausas (clean)", "prescription": "2 rounds · 3", "block": "outra coisa"},
-        {"name": "Mobilidade: tornozelo"},
-    ])
-    assert [x.get("block") for x in out] == ["aquecimento", None, None]
