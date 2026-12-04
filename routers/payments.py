@@ -409,10 +409,21 @@ class AthleteDue(SQLModel):
     locked: bool = False
 
 
+class MonthTotals(SQLModel):
+    year: int
+    month: int
+    received: float = 0  # confirmados no mês (pela data do "Recebi")
+    received_count: int = 0
+    to_receive: Optional[float] = None  # só no mês atual: vencimentos até o fim do mês ainda abertos
+    overdue: Optional[float] = None  # só no mês atual: já venceu e não foi pago
+    upfront_count: int = 0  # pagamentos do plano inteiro (à vista) no mês
+
+
 class PaymentsOverview(SQLModel):
     pending: List[PaymentOut]
     due_soon: List[AthleteDue]  # vencendo nos próximos 7 dias
     overdue: List[AthleteDue]
+    month: Optional[MonthTotals] = None
 
 
 @router.get("/coach/payments", response_model=PaymentsOverview)
@@ -455,6 +466,7 @@ def coach_payments(
         pending=[_out(p, by_id[p.athlete_id].name) for p in pending],
         due_soon=due_soon,
         overdue=overdue,
+        month=month_totals(session, coach, today.year, today.month, today),
     )
 
 
@@ -534,6 +546,8 @@ def athlete_payments_for_coach(
 
 class ManualIn(SQLModel):
     method: str = "outro"
+    # Pago integral: quanto pagou pelo plano todo (entra no total do mês).
+    amount: Optional[float] = None
 
 
 @router.post("/coach/athletes/{athlete_id}/payments", response_model=AthletePayments)
@@ -547,7 +561,17 @@ def coach_mark_received(
     from routers.coach import _my_athlete
 
     athlete = _my_athlete(session, coach, athlete_id)
-    if not athlete.vencimento or (athlete.payment_mode or "mensal") != "mensal":
+    method = payload.method if payload.method in ("pix", "cartao", "outro") else "outro"
+    if (athlete.payment_mode or "mensal") == "integral":
+        # Plano pago à vista (ex.: cartão no Asaas): só registra, não mexe no "pago até".
+        if not payload.amount or payload.amount <= 0:
+            raise HTTPException(status_code=422, detail="Informe quanto o aluno pagou pelo plano.")
+        p = Payment(athlete_id=athlete.id, coach_id=coach.id, due_date=None, amount=round(payload.amount, 2), method=method)
+        _confirm(session, athlete, p)
+        session.commit()
+        session.refresh(athlete)
+        return _athlete_payments(session, athlete)
+    if not athlete.vencimento:
         raise HTTPException(status_code=400, detail="Esse aluno não tem mensalidade pra receber.")
     hist = _payments(session, athlete.id)
     p = next((x for x in hist if x.status == "enviado"), None)
@@ -558,11 +582,239 @@ def coach_mark_received(
             coach_id=coach.id,
             due_date=athlete.vencimento,
             amount=plan.monthly_price if plan else None,
-            method=payload.method if payload.method in ("pix", "cartao", "outro") else "outro",
+            method=method,
         )
+        if payload.amount and payload.amount > 0:
+            p.amount = round(payload.amount, 2)
     else:
         p.due_date = athlete.vencimento
     _confirm(session, athlete, p)
     session.commit()
     session.refresh(athlete)
     return _athlete_payments(session, athlete)
+
+
+# ============================================================
+# Totais do mês e Google Planilhas (=IMPORTDATA com link secreto)
+# ============================================================
+MONTHS_PT = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto",
+             "setembro", "outubro", "novembro", "dezembro"]
+
+
+def _br_day(dt: Optional[datetime]) -> Optional[date]:
+    if dt is None:
+        return None
+    from services.clock import br_date_of
+
+    return br_date_of(dt)
+
+
+def _coach_athletes(session: Session, coach_id: int) -> List[User]:
+    return list(session.exec(select(User).where(User.role == "athlete", User.coach_id == coach_id).order_by(User.name)).all())
+
+
+def _confirmed(session: Session, coach_id: int, athlete_ids: List[int]) -> List[Payment]:
+    if not athlete_ids:
+        return []
+    return list(
+        session.exec(
+            select(Payment).where(Payment.athlete_id.in_(athlete_ids), Payment.status == "confirmado")
+        ).all()
+    )
+
+
+def month_totals(session: Session, coach: User, year: int, month: int, today: date) -> MonthTotals:
+    athletes = _coach_athletes(session, coach.id)
+    ids = [a.id for a in athletes]
+    out = MonthTotals(year=year, month=month)
+    for pay in _confirmed(session, coach.id, ids):
+        d = _br_day(pay.reviewed_at or pay.created_at)
+        if d and d.year == year and d.month == month:
+            out.received += pay.amount or 0
+            out.received_count += 1
+            if pay.due_date is None:
+                out.upfront_count += 1
+    out.received = round(out.received, 2)
+    if (year, month) == (today.year, today.month):
+        last = date(year, month, calendar.monthrange(year, month)[1])
+        to_receive = overdue = 0.0
+        for a in athletes:
+            if (a.payment_mode or "mensal") != "mensal" or not a.vencimento or a.vencimento > last:
+                continue
+            plan = _plan(session, a.id)
+            value = plan.monthly_price if plan and plan.monthly_price else 0
+            to_receive += value
+            if a.vencimento < today:
+                overdue += value
+        out.to_receive, out.overdue = round(to_receive, 2), round(overdue, 2)
+    return out
+
+
+def _money(v: Optional[float]) -> str:
+    if v is None:
+        return ""
+    return f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _dmy(d: Optional[date]) -> str:
+    return d.strftime("%d/%m/%Y") if d else ""
+
+
+def _situacao(s: PaymentStatus) -> str:
+    if s.state == "integral":
+        return f"Pago até {_dmy(s.due_date)}" if s.due_date else "Pago integral"
+    if s.state == "sem_data":
+        return "Sem vencimento"
+    if s.state == "em_analise":
+        return "Comprovante pra conferir"
+    if s.state == "em_dia":
+        return "Em dia"
+    if s.state == "vencendo":
+        return "Vence hoje" if s.days == 0 else ("Vence amanhã" if s.days == 1 else f"Vence em {s.days} dias")
+    late = -(s.days or 0)
+    return f"Atrasado {late} {'dia' if late == 1 else 'dias'}" + (" · treino pausado" if s.locked else "")
+
+
+METHOD_PT = {"pix": "Pix", "cartao": "Cartão", "outro": "Outro"}
+STATUS_PT = {"enviado": "Pra conferir", "confirmado": "Recebido", "recusado": "Pediu outro"}
+
+
+def _csv(rows: List[List[str]]):
+    import csv
+    import io as _io
+
+    from fastapi.responses import Response
+
+    buf = _io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(rows)
+    return Response(
+        content=buf.getvalue().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _sheet_rows_pagamentos(session: Session, coach: User) -> List[List[str]]:
+    rows = [["Aluno", "WhatsApp", "Plano", "Valor", "Forma", "Dia do vencimento", "Próximo vencimento", "Situação", "Último pagamento"]]
+    for a in _coach_athletes(session, coach.id):
+        plan = _plan(session, a.id)
+        st = payment_status(session, a)
+        last = next((p for p in _payments(session, a.id) if p.status == "confirmado"), None)
+        last_txt = ""
+        if last:
+            d = _br_day(last.reviewed_at or last.created_at)
+            last_txt = " · ".join(x for x in [_dmy(d), f"R$ {_money(last.amount)}" if last.amount else "", METHOD_PT.get(last.method, last.method)] if x)
+        integral = (a.payment_mode or "mensal") == "integral"
+        rows.append([
+            a.name,
+            a.whatsapp or "",
+            plan.plan_name if plan else "",
+            _money(plan.monthly_price) if plan and plan.monthly_price else "",
+            "Pago integral" if integral else "Mensal",
+            "" if integral else str(a.due_day or (a.vencimento.day if a.vencimento else "")),
+            "" if integral else _dmy(a.vencimento),
+            _situacao(st),
+            last_txt,
+        ])
+    return rows
+
+
+def _sheet_rows_historico(session: Session, coach: User) -> List[List[str]]:
+    athletes = {a.id: a for a in _coach_athletes(session, coach.id)}
+    rows = [["Data", "Aluno", "Vencimento pago", "Valor", "Forma", "Status", "Comprovante"]]
+    pays = []
+    if athletes:
+        pays = session.exec(
+            select(Payment).where(Payment.athlete_id.in_(list(athletes))).order_by(Payment.created_at.desc(), Payment.id.desc())
+        ).all()
+    for p in pays:
+        rows.append([
+            _dmy(_br_day(p.reviewed_at if p.status == "confirmado" and p.reviewed_at else p.created_at)),
+            athletes[p.athlete_id].name,
+            _dmy(p.due_date) if p.due_date else "Plano inteiro",
+            _money(p.amount),
+            METHOD_PT.get(p.method, p.method),
+            STATUS_PT.get(p.status, p.status),
+            p.receipt_url or "",
+        ])
+    return rows
+
+
+def _sheet_rows_resumo(session: Session, coach: User) -> List[List[str]]:
+    today = today_br()
+    rows = [["Mês", "Recebido", "Pagamentos", "A receber", "Em atraso", "Pagos à vista"]]
+    y, m = today.year, today.month
+    for _ in range(12):  # mês atual e os 11 anteriores
+        t = month_totals(session, coach, y, m, today)
+        rows.append([
+            f"{MONTHS_PT[m - 1].capitalize()}/{y}",
+            _money(t.received),
+            str(t.received_count),
+            _money(t.to_receive) if t.to_receive is not None else "",
+            _money(t.overdue) if t.overdue is not None else "",
+            str(t.upfront_count),
+        ])
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+    return rows
+
+
+SHEETS = {"pagamentos": _sheet_rows_pagamentos, "historico": _sheet_rows_historico, "resumo": _sheet_rows_resumo}
+
+
+class SheetLinksOut(SQLModel):
+    enabled: bool
+    pagamentos: Optional[str] = None
+    historico: Optional[str] = None
+    resumo: Optional[str] = None
+
+
+def _sheet_links(request, st: Optional[CoachPaymentSettings]) -> SheetLinksOut:
+    if not st or not st.sheet_token:
+        return SheetLinksOut(enabled=False)
+    base = str(request.base_url).rstrip("/")
+    if base.startswith("http://") and "localhost" not in base and "127.0.0.1" not in base:
+        base = "https://" + base[len("http://"):]
+    return SheetLinksOut(
+        enabled=True,
+        **{name: f"{base}/planilha/{name}.csv?chave={st.sheet_token}" for name in SHEETS},
+    )
+
+
+from fastapi import Request  # noqa: E402
+
+
+@router.get("/coach/payment-settings/sheet-links", response_model=SheetLinksOut)
+def get_sheet_links(
+    request: Request,
+    session: Session = Depends(get_session),
+    coach: User = Depends(require_role("coach")),
+):
+    return _sheet_links(request, _settings(session, coach.id))
+
+
+@router.post("/coach/payment-settings/sheet-links", response_model=SheetLinksOut)
+def new_sheet_links(
+    request: Request,
+    session: Session = Depends(get_session),
+    coach: User = Depends(require_role("coach")),
+):
+    """Gera (ou troca) o link secreto. O link anterior para de funcionar na hora."""
+    st = _settings(session, coach.id) or CoachPaymentSettings(coach_id=coach.id, card_links={})
+    st.sheet_token = secrets.token_urlsafe(24)
+    st.updated_at = datetime.now(timezone.utc)
+    session.add(st)
+    session.commit()
+    session.refresh(st)
+    return _sheet_links(request, st)
+
+
+@router.get("/planilha/{name}.csv")
+def sheet_csv(name: str, chave: str = "", session: Session = Depends(get_session)):
+    """CSV pro Google Planilhas (=IMPORTDATA). Sem login: vale a chave secreta do link."""
+    if name not in SHEETS or len(chave) < 20:
+        raise HTTPException(status_code=404, detail="Link inválido.")
+    st = session.exec(select(CoachPaymentSettings).where(CoachPaymentSettings.sheet_token == chave)).first()
+    coach = session.get(User, st.coach_id) if st else None
+    if not st or not coach:
+        raise HTTPException(status_code=404, detail="Link inválido ou trocado.")
+    return _csv(SHEETS[name](session, coach))

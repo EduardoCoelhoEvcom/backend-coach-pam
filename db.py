@@ -77,6 +77,13 @@ def _ensure_columns() -> None:
                 with engine.begin() as conn:
                     conn.execute(text('ALTER TABLE "user" ADD COLUMN payment_link VARCHAR'))
 
+        # Links do Google Planilhas (pagamentos).
+        if insp.has_table("coachpaymentsettings"):
+            cps_cols = {c["name"] for c in insp.get_columns("coachpaymentsettings")}
+            if "sheet_token" not in cps_cols:
+                with engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE coachpaymentsettings ADD COLUMN sheet_token VARCHAR"))
+
         # Status + observação por série (recurso de check-in por série).
         if insp.has_table("trainingsetexecution"):
             tse_cols = {
