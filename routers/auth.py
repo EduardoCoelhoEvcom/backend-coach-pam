@@ -274,8 +274,9 @@ def forgot_password(
     user.must_change_password = True  # app força troca no próximo login
     session.add(user)
     # Invalida sessões antigas: a pessoa terá que entrar com a senha nova.
+    # (revoke_all_user_tokens espera user_id, não o objeto User.)
     try:
-        revoke_all_user_tokens(user, session)
+        revoke_all_user_tokens(user.id, session)
     except Exception:  # noqa: BLE001
         pass
     session.commit()
