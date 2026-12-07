@@ -44,6 +44,7 @@ from schemas import (
     TrainingSheetDatesUpdate,
     TrainingSheetDetail,
     TrainingSheetRead,
+    UnlockWeekIn,
 )
 from security import get_password_hash, require_role, revoke_all_user_tokens
 from services.clock import today_br
@@ -52,6 +53,7 @@ from services.training_plan import (
     compute_end_date,
     normalize_plan_for_sheet,
 )
+from services.training_plan import week_start as plan_week_start
 
 router = APIRouter(tags=["coach"])
 
@@ -748,6 +750,7 @@ def get_training_sheet_detail(
         created_at=sheet.created_at,
         start_date=sheet.start_date,
         end_date=sheet.end_date,
+        unlocked_week=sheet.unlocked_week,
     )
 
 
@@ -769,6 +772,29 @@ def update_training_sheet_dates(
 
     sheet.start_date = payload.start_date
     sheet.end_date = compute_end_date(sheet.start_date, sheet.weeks)
+    session.add(sheet)
+    session.commit()
+    session.refresh(sheet)
+    return sheet
+
+
+@router.post("/coach/training-sheets/{sheet_id}/unlock-week", response_model=TrainingSheetRead)
+def unlock_training_week(
+    sheet_id: int,
+    payload: UnlockWeekIn,
+    session: Session = Depends(get_session),
+    coach: User = Depends(require_role("coach")),
+):
+    """Libera a semana N pro atleta agora, antes da segunda (None desfaz)."""
+    sheet = session.get(TrainingSheet, sheet_id)
+    if not sheet:
+        raise HTTPException(status_code=404, detail="Planilha não encontrada")
+    if sheet.coach_id != coach.id:
+        raise HTTPException(status_code=403, detail="Acesso negado a esta planilha")
+    n = payload.week_number
+    if n is not None and not (1 <= n <= (sheet.weeks or 0)):
+        raise HTTPException(status_code=422, detail="Essa semana não existe na planilha.")
+    sheet.unlocked_week = n
     session.add(sheet)
     session.commit()
     session.refresh(sheet)
@@ -942,7 +968,7 @@ def _past_week(session: Session, coach: User, sheet_id: int, week_number: int):
         raise HTTPException(status_code=403, detail="Acesso negado a esta planilha")
     if week_number < 1 or week_number > (sheet.weeks or 0) or not sheet.start_date:
         raise HTTPException(status_code=404, detail="Semana não encontrada")
-    week_start = sheet.start_date + timedelta(days=(week_number - 1) * 7)
+    week_start = plan_week_start(sheet.start_date, week_number)
     if week_start + timedelta(days=6) >= today_br():
         raise HTTPException(status_code=400, detail="Só dá pra marcar semanas que já terminaram.")
     return sheet, week_start

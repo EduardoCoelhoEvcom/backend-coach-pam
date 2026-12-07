@@ -84,6 +84,13 @@ def _ensure_columns() -> None:
                 with engine.begin() as conn:
                     conn.execute(text("ALTER TABLE coachpaymentsettings ADD COLUMN sheet_token VARCHAR"))
 
+        # Semana liberada antes da hora pela coach.
+        if insp.has_table("trainingsheet"):
+            ts_cols = {c["name"] for c in insp.get_columns("trainingsheet")}
+            if "unlocked_week" not in ts_cols:
+                with engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE trainingsheet ADD COLUMN unlocked_week INTEGER"))
+
         # Status + observação por série (recurso de check-in por série).
         if insp.has_table("trainingsetexecution"):
             tse_cols = {

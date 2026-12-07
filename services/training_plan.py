@@ -2,7 +2,8 @@
 
   - normalize_plan_for_sheet: resolve nomes pra exercise_id, normaliza séries.
   - resolve_exercise_id_by_name: lookup por nome normalizado.
-  - compute_end_date: data final = start + weeks*7 - 1.
+  - week_anchor / week_start / current_week: a semana da planilha vira sempre na segunda.
+  - compute_end_date: data final = domingo da última semana.
   - build_default_plan: scaffold inicial de plano (todos os dias, sem exercícios).
   - normalize_technical: limpa o bloco "Técnicos" de um dia.
 """
@@ -16,11 +17,38 @@ from sqlmodel import Session, select
 from models import Exercise
 
 
+def week_anchor(start_date: date) -> date:
+    """Segunda-feira em que conta a semana 1.
+
+    A semana vira sempre na segunda. Começou de segunda a sexta: vale a segunda
+    daquela semana. Começou no sábado ou domingo: a semana 1 é a que vem.
+    """
+    wd = start_date.weekday()
+    if wd >= 5:
+        return start_date + timedelta(days=7 - wd)
+    return start_date - timedelta(days=wd)
+
+
+def week_start(start_date: date, week_number: int) -> date:
+    """Segunda-feira da semana N da planilha."""
+    return week_anchor(start_date) + timedelta(days=(week_number - 1) * 7)
+
+
+def current_week(start_date: Optional[date], weeks: int, today: date, unlocked_week: Optional[int] = None) -> int:
+    """Semana atual (1..weeks); 0 antes de começar. A coach pode liberar antes da hora."""
+    if not start_date or not weeks:
+        return 0
+    if today < start_date and not unlocked_week:
+        return 0
+    by_date = max(1, (today - week_anchor(start_date)).days // 7 + 1) if today >= start_date else 0
+    return min(max(by_date, unlocked_week or 0), weeks)
+
+
 def compute_end_date(start_date: date, weeks: int) -> date:
     weeks = int(weeks or 4)
     if weeks <= 1:
         weeks = 1
-    return start_date + timedelta(days=weeks * 7 - 1)
+    return week_anchor(start_date) + timedelta(days=weeks * 7 - 1)
 
 
 def build_default_plan(weeks: int, same_weeks: bool) -> dict:

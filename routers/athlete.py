@@ -322,6 +322,7 @@ def get_athlete_training_sheet_detail(
         created_at=sheet.created_at,
         start_date=sheet.start_date,
         end_date=sheet.end_date,
+        unlocked_week=sheet.unlocked_week,
     )
 
 

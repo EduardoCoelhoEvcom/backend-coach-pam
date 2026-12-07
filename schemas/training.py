@@ -44,6 +44,7 @@ class TrainingSheetRead(SQLModel):
     created_at: datetime
     start_date: date
     end_date: date
+    unlocked_week: Optional[int] = None
 
 
 class TrainingSheetDetail(SQLModel):
@@ -57,6 +58,7 @@ class TrainingSheetDetail(SQLModel):
     start_date: date
     end_date: date
     created_at: datetime
+    unlocked_week: Optional[int] = None
 
 
 class TrainingPlanUpdate(SQLModel):
@@ -65,6 +67,11 @@ class TrainingPlanUpdate(SQLModel):
 
 class TrainingSheetDatesUpdate(SQLModel):
     start_date: date
+
+
+class UnlockWeekIn(SQLModel):
+    # Liberar até esta semana agora. None = volta a seguir só o calendário.
+    week_number: Optional[int] = None
 
 
 class DuplicateTrainingSheetRequest(SQLModel):

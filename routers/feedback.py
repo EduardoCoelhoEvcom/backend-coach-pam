@@ -42,6 +42,7 @@ from models import (
 from security import require_role
 from services.clock import today_br
 from services.notify import notify_coach
+from services.training_plan import week_start as plan_week_start
 
 router = APIRouter(tags=["feedback"])
 
@@ -726,7 +727,7 @@ def coach_video_context(
         return out
     out.sheet_title = sheet.title
     if sheet.start_date and v.week_number and v.day in _DAY_SLUGS:
-        week_start = sheet.start_date + timedelta(days=(v.week_number - 1) * 7)
+        week_start = plan_week_start(sheet.start_date, v.week_number)
         out.day_date = week_start + timedelta(
             days=(_DAY_SLUGS.index(v.day) - week_start.weekday()) % 7
         )
