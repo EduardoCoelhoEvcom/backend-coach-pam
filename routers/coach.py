@@ -775,6 +775,16 @@ def update_training_sheet_dates(
     return sheet
 
 
+def _announce_sheet(session: Session, sheet: TrainingSheet) -> None:
+    """Aviso de treino novo pro atleta, se a planilha já começou. Nunca quebra o salvar."""
+    try:
+        from services.reminders import notify_new_sheet
+
+        notify_new_sheet(session, sheet, today_br())
+    except Exception:  # noqa: BLE001
+        session.rollback()
+
+
 @router.put("/coach/training-sheets/{sheet_id}/plan")
 def update_training_sheet_plan(
     sheet_id: int,
@@ -829,6 +839,7 @@ def update_training_sheet_plan(
     sheet.plan = normalized
     session.add(sheet)
     session.commit()
+    _announce_sheet(session, sheet)
     return {"ok": True}
 
 
@@ -880,6 +891,8 @@ def duplicate_training_sheet(
     )
     session.add(new_sheet)
     session.commit()
+    session.refresh(new_sheet)
+    _announce_sheet(session, new_sheet)
     session.refresh(new_sheet)
     return new_sheet
 

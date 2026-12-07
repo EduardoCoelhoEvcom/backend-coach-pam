@@ -29,7 +29,11 @@ from sqlmodel import Session, SQLModel, select
 
 from db import get_session
 from models import (
+    AthleteExerciseRMHistory,
     AthletePlan,
+    Exercise,
+    TrainingSetExecution,
+    TrainingSheet,
     User,
     VideoCorrection,
     VideoSubmission,
@@ -380,7 +384,7 @@ def athlete_video_upload_url(
     )
 
 
-MAX_VIDEOS_PER_EXERCISE = 3
+MAX_VIDEOS_PER_EXERCISE = 2
 
 
 def _push_video(session: Session, v: VideoSubmission) -> None:
@@ -415,7 +419,7 @@ def athlete_send_video(
         raise HTTPException(status_code=422, detail="O começo do trecho não pode ser negativo.")
     if start is not None and end is not None and end - start < 0.5:
         raise HTTPException(status_code=422, detail="O trecho precisa ter pelo menos meio segundo.")
-    # Até 3 vídeos por exercício em cada treino.
+    # Até 2 vídeos por exercício em cada treino.
     if payload.training_sheet_id and payload.week_number and payload.day:
         same = session.exec(
             select(VideoSubmission.exercise_name).where(
@@ -653,6 +657,125 @@ def coach_list_videos(
     # Fila: mais antigo primeiro (quem esperou mais é atendido antes).
     stmt = stmt.order_by(VideoSubmission.created_at.asc())
     return [_video_out(session, v, names.get(v.athlete_id)) for v in session.exec(stmt).all()]
+
+
+_DAY_SLUGS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+class VideoLoadOut(SQLModel):
+    series: int
+    reps: Optional[int] = None
+    percent: Optional[float] = None
+    kg: Optional[float] = None
+    source: str  # "registrado" (o aluno anotou) | "prescrito" (calculado do RM)
+
+
+class VideoContextOut(SQLModel):
+    video_id: int
+    athlete_first_name: str
+    athlete_whatsapp: Optional[str] = None
+    sheet_title: Optional[str] = None
+    week_number: Optional[int] = None
+    day: Optional[str] = None
+    day_date: Optional[date] = None
+    loads: List[VideoLoadOut] = []
+
+
+def _latest_rms(session: Session, athlete_id: int) -> Dict[int, float]:
+    """RM atual de cada movimento (quem puxa de outro herda o valor dele)."""
+    rows = session.exec(
+        select(AthleteExerciseRMHistory)
+        .where(AthleteExerciseRMHistory.athlete_id == athlete_id)
+        .order_by(AthleteExerciseRMHistory.effective_date.desc())
+    ).all()
+    latest: Dict[int, float] = {}
+    for r in rows:
+        latest.setdefault(r.exercise_id, r.rm_value)
+    for e in session.exec(
+        select(Exercise).where(Exercise.rm_source_exercise_id != None)  # noqa: E711
+    ).all():
+        if e.rm_source_exercise_id in latest:
+            latest[e.id] = latest[e.rm_source_exercise_id]
+    return latest
+
+
+def _norm(name: Optional[str]) -> str:
+    return " ".join((name or "").lower().split())
+
+
+@router.get("/coach/videos/{video_id}/context", response_model=VideoContextOut)
+def coach_video_context(
+    video_id: int,
+    session: Session = Depends(get_session),
+    coach: User = Depends(require_role("coach")),
+):
+    """O que ajuda a corrigir: de que dia é o vídeo e quanto tinha na barra."""
+    v = session.get(VideoSubmission, video_id)
+    athlete = session.get(User, v.athlete_id) if v else None
+    if not v or not athlete or athlete.coach_id != coach.id:
+        raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
+    out = VideoContextOut(
+        video_id=v.id,
+        athlete_first_name=(athlete.name or "Atleta").split(" ")[0],
+        athlete_whatsapp=athlete.whatsapp,
+        week_number=v.week_number,
+        day=v.day,
+    )
+    sheet = session.get(TrainingSheet, v.training_sheet_id) if v.training_sheet_id else None
+    if not sheet or sheet.athlete_id != athlete.id:
+        return out
+    out.sheet_title = sheet.title
+    if sheet.start_date and v.week_number and v.day in _DAY_SLUGS:
+        week_start = sheet.start_date + timedelta(days=(v.week_number - 1) * 7)
+        out.day_date = week_start + timedelta(
+            days=(_DAY_SLUGS.index(v.day) - week_start.weekday()) % 7
+        )
+
+    # Exercício do vídeo dentro da planilha (mesmo nome, naquele dia).
+    week = next(
+        (w for w in (sheet.plan or {}).get("weeks") or [] if w.get("week_number") == v.week_number),
+        None,
+    )
+    day = next((d for d in (week or {}).get("days") or [] if d.get("day") == v.day), None)
+    target = _norm(v.exercise_name)
+    lpo = (day or {}).get("lpo_exercises")
+    if not isinstance(lpo, list):
+        lpo = (day or {}).get("exercises") or []
+    ex = next(
+        (e for e in [*lpo, *((day or {}).get("accessories") or [])] if _norm(e.get("name")) == target),
+        None,
+    )
+
+    done = session.exec(
+        select(TrainingSetExecution).where(
+            TrainingSetExecution.athlete_id == athlete.id,
+            TrainingSetExecution.training_sheet_id == sheet.id,
+            TrainingSetExecution.week_number == v.week_number,
+            TrainingSetExecution.day == v.day,
+        )
+    ).all()
+    used = {r.series_index: r.used_kg for r in done if _norm(r.exercise_name) == target and r.used_kg}
+
+    if ex is None:
+        out.loads = [
+            VideoLoadOut(series=i + 1, kg=kg, source="registrado") for i, kg in sorted(used.items())
+        ]
+        return out
+    rm_id = ex.get("rm_exercise_id") if ex.get("is_complex") else ex.get("exercise_id")
+    rm = _latest_rms(session, athlete.id).get(rm_id) if isinstance(rm_id, int) else None
+    for i, s in enumerate(ex.get("series") or []):
+        pct = s.get("percent")
+        try:
+            pct = float(pct) if pct not in (None, "") else None
+        except (TypeError, ValueError):
+            pct = None
+        if used.get(i):
+            kg, source = used[i], "registrado"
+        else:
+            kg = round(rm * pct / 100, 1) if rm and pct else None
+            source = "prescrito"
+        out.loads.append(VideoLoadOut(series=i + 1, reps=s.get("reps"), percent=pct, kg=kg, source=source))
+    return out
 
 
 @router.post("/coach/videos/{video_id}/corrections", response_model=VideoOut)
