@@ -76,13 +76,13 @@ def test_aviso_de_correcao_e_tudo_certo(athlete_client, coach_client, sent):
     assert all(p["url"] == "/athlete-corrections" for _, p in sent)
 
 
-def test_ate_3_videos_por_exercicio_no_treino(athlete_client, session, athlete_user, coach_user):
+def test_ate_2_videos_por_exercicio_no_treino(athlete_client, session, athlete_user, coach_user):
     s = _sheet(session, athlete_user, coach_user)
     body = {"exercise_name": "Snatch", "training_sheet_id": s.id, "week_number": 1, "day": "monday"}
-    for i in range(3):
+    for i in range(2):
         assert athlete_client.post("/athlete/videos", json={**body, "video_url": f"https://v/{i}.mp4"}).status_code == 200
     r = athlete_client.post("/athlete/videos", json={**body, "exercise_name": " snatch ", "video_url": "https://v/4.mp4"})
-    assert r.status_code == 400 and "3 vídeos" in r.json()["detail"]
+    assert r.status_code == 400 and "2 vídeos" in r.json()["detail"]
     # outro exercício ou outro treino: liberado
     assert athlete_client.post("/athlete/videos", json={**body, "exercise_name": "Clean", "video_url": "https://v/5.mp4"}).status_code == 200
     assert athlete_client.post("/athlete/videos", json={**body, "day": "thursday", "video_url": "https://v/6.mp4"}).status_code == 200

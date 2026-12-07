@@ -1,7 +1,8 @@
 """Mensagens da coach pro celular do atleta (textos aprovados pela Pâmela).
 
 Dois horários por dia (horário de Brasília), chamados pelo agendador do servidor:
-  - 9h  (run_morning): pagamento (3 dias antes, no dia, 2 dias de atraso) e fim do plano (30 dias antes)
+  - 9h  (run_morning): pagamento (3 dias antes, no dia, 2 dias de atraso), fim do plano (30 dias antes)
+          e treino novo (no dia em que a planilha começa)
   - 20h (run_evening): check-in que ficou pra depois
 Os avisos de correção de vídeo saem na hora, quando a coach envia.
 """
@@ -11,7 +12,7 @@ from typing import Dict, Optional
 
 from sqlmodel import Session, select
 
-from models import AthletePlan, CheckinPostpone, Payment, User, WeeklyCheckin
+from models import AthletePlan, CheckinPostpone, Payment, TrainingSheet, User, WeeklyCheckin
 from services.push import notify_user
 
 
@@ -55,6 +56,21 @@ def msg_plan_end(days: int) -> str:
     return f"Faltam {days} dias pro fim do seu plano 🏋️‍♀️ Bora continuar evoluindo juntos?"
 
 
+def msg_new_training(name: str, first_sheet: bool) -> tuple:
+    """(título, texto) do aviso de treino novo."""
+    if first_sheet:
+        return (
+            "Seu primeiro treino chegou! 💛",
+            f"Oi, {first_name(name)}! Que alegria ter você no time! Seu treino já está no app, "
+            "montadinho com carinho pra você. É só abrir e começar. Bora juntos? 🏋️",
+        )
+    return (
+        "Treino novo te esperando! ✨",
+        f"Oi, {first_name(name)}! Sua nova fase de treino já está no app. "
+        "Bora continuar evoluindo juntos? Bora Bora💪",
+    )
+
+
 # ---------- Regras ----------
 PLAN_END_WARN_DAYS = 30
 
@@ -79,7 +95,7 @@ def _monday(d: date) -> date:
 
 
 def run_morning(session: Session, today: date) -> Dict[str, int]:
-    sent = {"due_soon": 0, "due_today": 0, "late": 0, "plan_end": 0}
+    sent = {"due_soon": 0, "due_today": 0, "late": 0, "plan_end": 0, "new_sheet": 0}
     athletes = session.exec(select(User).where(User.role == "athlete", User.coach_id.is_not(None))).all()
     for a in athletes:
         # Pagamento (só mensal e sem comprovante esperando a coach).
@@ -103,7 +119,42 @@ def run_morning(session: Session, today: date) -> Dict[str, int]:
             left = (end - today).days
             if 1 <= left <= PLAN_END_WARN_DAYS:
                 sent["plan_end"] += bool(notify_user(session, a.id, msg_plan_end(left), "/eu", "plan_end", end.isoformat()))
+    # Treino novo: planilhas que começam hoje.
+    for sheet in session.exec(select(TrainingSheet).where(TrainingSheet.start_date == today)).all():
+        sent["new_sheet"] += bool(notify_new_sheet(session, sheet, today))
     return sent
+
+
+def _has_training(sheet: TrainingSheet) -> bool:
+    for w in (sheet.plan or {}).get("weeks") or []:
+        for d in w.get("days") or []:
+            if not d.get("rest") and (d.get("lpo_exercises") or d.get("exercises") or d.get("technical") or d.get("accessories")):
+                return True
+    return False
+
+
+def notify_new_sheet(session: Session, sheet: TrainingSheet, today: date) -> int:
+    """Avisa o atleta que a planilha nova está no app (uma vez por planilha).
+
+    Sai no dia em que a planilha começa. Se a coach salvar uma planilha que já
+    começou (até 6 dias atrás), sai na hora. Planilha vazia ou futura: espera.
+    """
+    if not sheet.id or not sheet.start_date or not _has_training(sheet):
+        return 0
+    if not (0 <= (today - sheet.start_date).days <= 6):
+        return 0
+    a = session.get(User, sheet.athlete_id)
+    if not a:
+        return 0
+    earlier = session.exec(
+        select(TrainingSheet.id).where(
+            TrainingSheet.athlete_id == a.id,
+            TrainingSheet.id != sheet.id,
+            TrainingSheet.start_date <= sheet.start_date,
+        )
+    ).first()
+    title, body = msg_new_training(a.name, first_sheet=earlier is None)
+    return notify_user(session, a.id, body, "/", "new_sheet", str(sheet.id), title=title)
 
 
 def run_evening(session: Session, today: date) -> Dict[str, int]:
