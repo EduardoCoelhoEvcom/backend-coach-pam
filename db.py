@@ -144,6 +144,7 @@ def _ensure_columns() -> None:
                 ("trim_end", "FLOAT"),
                 ("all_good", "BOOLEAN NOT NULL DEFAULT FALSE"),
                 ("coach_message", "VARCHAR"),
+                ("load_label", "VARCHAR"),
             ):
                 if col not in vs_cols:
                     with engine.begin() as conn:
@@ -155,6 +156,9 @@ def _ensure_columns() -> None:
             if "drawing" not in vc_cols:
                 with engine.begin() as conn:
                     conn.execute(text("ALTER TABLE videocorrection ADD COLUMN drawing JSON"))
+            if "zoom" not in vc_cols:
+                with engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE videocorrection ADD COLUMN zoom JSON"))
     except Exception as exc:  # noqa: BLE001 — não derruba o startup por isso
         print(f"[db] _ensure_columns falhou (ignorado): {exc}")
 

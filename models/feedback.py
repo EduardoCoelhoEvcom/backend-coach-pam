@@ -64,6 +64,8 @@ class VideoSubmission(SQLModel, table=True):
     # "Vi o vídeo · está tudo certo": corrigido sem nenhuma correção, com recado opcional.
     all_good: bool = Field(default=False)
     coach_message: Optional[str] = None
+    # Carga que está no vídeo, escolhida pela coach na correção (ex.: "62,5 kg · 75%").
+    load_label: Optional[str] = None
     corrected_at: Optional[datetime] = None
     # Quando o atleta tocou em "Entendi, vou aplicar hoje".
     acknowledged_at: Optional[datetime] = None
@@ -87,6 +89,8 @@ class VideoCorrection(SQLModel, table=True):
     # Desenho da coach sobre o quadro pausado: lista de formas com coordenadas
     # de 0 a 1 em relação ao vídeo, ex. {"t": "line", "c": "#FF4D4D", "p": [[x,y],[x,y]]}.
     drawing: Optional[list] = Field(default=None, sa_column=Column(JSON, nullable=True))
+    # Zoom em que a coach desenhou: {"z": 2, "cx": 0.5, "cy": 0.4} (centro de 0 a 1).
+    zoom: Optional[dict] = Field(default=None, sa_column=Column(JSON, nullable=True))
     created_at: datetime = Field(default_factory=_utc_now)
 
 
