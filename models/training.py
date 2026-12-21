@@ -24,6 +24,8 @@ class TrainingSheet(SQLModel, table=True):
     start_date: date = Field(default_factory=date.today)
     end_date: date
     created_at: datetime = Field(default_factory=_utc_now)
+    # A coach liberou até esta semana antes da hora (None = segue só o calendário).
+    unlocked_week: Optional[int] = None
 
 
 class TrainingDayCompletion(SQLModel, table=True):

@@ -42,6 +42,7 @@ from models import (
 from security import require_role
 from services.clock import today_br
 from services.notify import notify_coach
+from services.training_plan import week_start as plan_week_start
 
 router = APIRouter(tags=["feedback"])
 
@@ -131,6 +132,7 @@ class CorrectionIn(SQLModel):
     audio_duration_sec: Optional[float] = None
     is_focus: bool = False
     drawing: Optional[list] = None
+    zoom: Optional[dict] = None
 
 
 _SHAPES = {"line", "circle", "free", "arrow"}
@@ -160,8 +162,25 @@ def _clean_drawing(raw) -> Optional[list]:
     return out or None
 
 
+def _clean_zoom(raw) -> Optional[dict]:
+    """Zoom da correção: z entre 1 e 4, centro (cx, cy) entre 0 e 1. Sem zoom → None."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        z = float(raw.get("z") or 1)
+        cx = float(raw.get("cx", 0.5))
+        cy = float(raw.get("cy", 0.5))
+    except (TypeError, ValueError):
+        return None
+    if z <= 1.01:
+        return None
+    clamp = lambda x: round(min(1.0, max(0.0, x)), 4)  # noqa: E731
+    return {"z": round(min(4.0, z), 2), "cx": clamp(cx), "cy": clamp(cy)}
+
+
 class CorrectionsIn(SQLModel):
     corrections: List[CorrectionIn]
+    load_label: Optional[str] = None
 
 
 class CorrectionOut(CorrectionIn):
@@ -187,6 +206,7 @@ class VideoOut(SQLModel):
     trim_end: Optional[float] = None
     all_good: bool = False
     coach_message: Optional[str] = None
+    load_label: Optional[str] = None
     corrections: List[CorrectionOut] = []
 
 
@@ -385,6 +405,8 @@ def athlete_video_upload_url(
 
 
 MAX_VIDEOS_PER_EXERCISE = 2
+# Treino feito: até 1 semana pra mandar os vídeos dele.
+VIDEO_DAYS_AFTER_TRAINING = 7
 
 
 def _push_video(session: Session, v: VideoSubmission) -> None:
@@ -434,6 +456,21 @@ def athlete_send_video(
             raise HTTPException(
                 status_code=400,
                 detail=f"Você já mandou {MAX_VIDEOS_PER_EXERCISE} vídeos desse exercício neste treino.",
+            )
+        # Treino já feito: os vídeos dele podem chegar até 1 semana depois.
+        last = session.exec(
+            select(TrainingSetExecution.date_completed).where(
+                TrainingSetExecution.athlete_id == athlete.id,
+                TrainingSetExecution.training_sheet_id == payload.training_sheet_id,
+                TrainingSetExecution.week_number == payload.week_number,
+                TrainingSetExecution.day == payload.day,
+                TrainingSetExecution.status.is_not(None),  # type: ignore[union-attr]
+            )
+        ).all()
+        if last and today_br() - max(last) > timedelta(days=VIDEO_DAYS_AFTER_TRAINING):
+            raise HTTPException(
+                status_code=400,
+                detail=f"O prazo pra mandar vídeo desse treino acabou ({VIDEO_DAYS_AFTER_TRAINING} dias depois do treino).",
             )
     v = VideoSubmission(
         athlete_id=athlete.id,
@@ -726,7 +763,7 @@ def coach_video_context(
         return out
     out.sheet_title = sheet.title
     if sheet.start_date and v.week_number and v.day in _DAY_SLUGS:
-        week_start = sheet.start_date + timedelta(days=(v.week_number - 1) * 7)
+        week_start = plan_week_start(sheet.start_date, v.week_number)
         out.day_date = week_start + timedelta(
             days=(_DAY_SLUGS.index(v.day) - week_start.weekday()) % 7
         )
@@ -796,10 +833,12 @@ def coach_send_corrections(
             raise HTTPException(status_code=422, detail="Toda correção precisa de um título.")
         data = item.model_dump()
         data["drawing"] = _clean_drawing(data.get("drawing"))
+        data["zoom"] = _clean_zoom(data.get("zoom"))
         session.add(VideoCorrection(submission_id=v.id, **data))
     v.status = "corrigido"
     v.all_good = False
     v.coach_message = None
+    v.load_label = (payload.load_label or "").strip()[:60] or None
     v.corrected_at = _now()
     v.acknowledged_at = None  # correção nova → aparece de novo pro atleta
     session.add(v)

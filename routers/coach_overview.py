@@ -30,6 +30,7 @@ from models import (
 from security import require_role
 from services.clock import br_date_of, today_br
 from services.reminders import plan_end
+from services.training_plan import current_week
 
 router = APIRouter(tags=["coach-overview"])
 
@@ -51,6 +52,7 @@ class SheetSummary(SQLModel):
     end_date: date
     weeks: int
     current_week: int  # 1..weeks (0 = ainda não começou)
+    unlocked_week: Optional[int] = None  # a coach liberou antes da hora
 
 
 class CheckinSummary(SQLModel):
@@ -216,13 +218,11 @@ def coach_overview(
         missing_rm = False
         ending = False
         if sheet:
-            if today < sheet.start_date:
-                cw = 0
-            else:
-                cw = min((today - sheet.start_date).days // 7 + 1, sheet.weeks)
+            cw = current_week(sheet.start_date, sheet.weeks, today, sheet.unlocked_week)
             summary = SheetSummary(
                 id=sheet.id, title=sheet.title, start_date=sheet.start_date,
                 end_date=sheet.end_date, weeks=sheet.weeks, current_week=cw,
+                unlocked_week=sheet.unlocked_week,
             )
             ending = sheet.end_date <= today + timedelta(days=ENDING_DAYS)
             mine = has_rm.get(a.id, set())

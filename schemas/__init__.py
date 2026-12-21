@@ -24,6 +24,7 @@ from .training import (
     TrainingPlanUpdate,
     TrainingSheetCreate,
     TrainingSheetDatesUpdate,
+    UnlockWeekIn,
     TrainingSheetDetail,
     TrainingSheetRead,
 )
@@ -45,6 +46,7 @@ __all__ = [
     "TrainingSheetDetail",
     "TrainingPlanUpdate",
     "TrainingSheetDatesUpdate",
+    "UnlockWeekIn",
     "DuplicateTrainingSheetRequest",
     "SetExecutionIn",
     "SetExecutionOut",
